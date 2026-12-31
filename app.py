@@ -8,13 +8,25 @@ from sqlalchemy import create_engine, text
 from sqlalchemy.engine import URL
 
 st.set_page_config(page_title="Earthquake Platform", page_icon="🌍", layout="wide")
+st.markdown("""
+<style>
+@import url('https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;700&display=swap');
+h1, h2, h3, p, label, button, input { font-family: 'IBM Plex Sans', sans-serif !important; }
+h1 { color: #16324a; letter-spacing: -0.02em; padding-bottom: 0; }
+[data-testid="stSidebar"] { border-right: 1px solid #d5dde3; }
+[data-testid="stMetric"] { background: #ffffff; border-top: 3px solid #16324a; padding: 10px 12px; }
+.stTabs [data-baseweb="tab"] { font-size: 1rem; padding: 8px 16px; }
+</style>""", unsafe_allow_html=True)
 st.title("🌍 Time-Windowed Earthquake Analytics Platform")
 st.caption("USGS API (UTC window) → PySpark quality gates → Supabase PostgreSQL → Streamlit Cloud")
 
 MAG_ORDER = ["Minor", "Light", "Moderate", "Strong"]
 DEPTH_ORDER = ["Shallow", "Intermediate", "Deep"]
 DOW_ORDER = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
-DEPTH_COLORS = {"Shallow": "#e4572e", "Intermediate": "#f3a712", "Deep": "#2e5eaa"}
+DEPTH_COLORS = {"Shallow": "#d1495b", "Intermediate": "#e0952b", "Deep": "#30638e"}
+MAG_COLORS = {"Minor": "#9bb7c9", "Light": "#5b8aa8", "Moderate": "#e0952b", "Strong": "#b02e42"}
+px.defaults.template = "plotly_white"
+px.defaults.color_discrete_sequence = ["#30638e", "#d1495b"]
 SUMMARY_TABLES = ["earthquakes_summary", "earthquakes_depth_summary", "earthquakes_daily_trend",
                   "earthquakes_hourly_trend", "earthquakes_region_summary"]
 RULES_SQL = """
@@ -48,11 +60,11 @@ def load_data():
     return fact, audit, rules, summaries
 
 
-if st.button("🔄 Refresh Data from Supabase"):
+if st.sidebar.button("🔄 Refresh Data from Supabase", width="stretch"):
     st.cache_data.clear()
 df, audit, rules, summaries = load_data()
 if df.empty:
-    st.warning("Tabel earthquakes_clean masih kosong. Jalankan notebook Colab lebih dulu.")
+    st.warning("The earthquakes_clean table is empty. Run the Colab notebook first.")
     st.stop()
 
 # Baris lama (sebelum final project) bisa belum punya fitur baru: isi dari event_time
@@ -69,31 +81,33 @@ TOTAL = len(df)
 # ------------------------------ Sidebar filters ------------------------------
 sb = st.sidebar
 sb.header("Filters")
+g_time = sb.expander("Time and region", expanded=True)
+g_size = sb.expander("Magnitude and depth")
+g_risk = sb.expander("Domain risk")
 d_min, d_max = df["event_date_utc"].min(), df["event_date_utc"].max()
-rng = sb.date_input("UTC date range", value=(d_min, d_max), min_value=d_min, max_value=d_max)
+rng = g_time.date_input("UTC date range", value=(d_min, d_max), min_value=d_min, max_value=d_max)
 if isinstance(rng, (tuple, list)):
     d_from, d_to = (rng[0], rng[1]) if len(rng) == 2 else (rng[0], rng[0])
 else:
     d_from = d_to = rng
-h_from, h_to = sb.slider("UTC hour of day", 0, 23, (0, 23))
+h_from, h_to = g_time.slider("UTC hour of day", 0, 23, (0, 23))
 
-regions = sb.multiselect("Country / region (type to search)",
+regions = g_time.multiselect("Country / region (type to search)",
                          df["country_region"].value_counts().index.tolist(),
-                         help="Kosong = semua wilayah")
+                         help="Empty = all regions")
 
 m_lo, m_hi = math.floor(df["magnitude"].min() * 10) / 10, math.ceil(df["magnitude"].max() * 10) / 10
 m_hi = max(m_hi, m_lo + 0.1)
-mag_rng = sb.slider("Magnitude range", m_lo, m_hi, (m_lo, m_hi), 0.1)
-mag_cats = sb.multiselect("Magnitude category", MAG_ORDER, default=MAG_ORDER)
+mag_rng = g_size.slider("Magnitude range", m_lo, m_hi, (m_lo, m_hi), 0.1)
+mag_cats = g_size.multiselect("Magnitude category", MAG_ORDER, default=MAG_ORDER)
 z_lo, z_hi = float(math.floor(df["depth_km"].min())), float(math.ceil(df["depth_km"].max()))
 z_hi = max(z_hi, z_lo + 1)
-depth_rng = sb.slider("Depth range (km)", z_lo, z_hi, (z_lo, z_hi), 1.0)
-depth_cats = sb.multiselect("Depth category", DEPTH_ORDER, default=DEPTH_ORDER)
+depth_rng = g_size.slider("Depth range (km)", z_lo, z_hi, (z_lo, z_hi), 1.0)
+depth_cats = g_size.multiselect("Depth category", DEPTH_ORDER, default=DEPTH_ORDER)
 
-sb.subheader("Domain risk")
-tsu = sb.radio("Tsunami flag", ["All", "Tsunami flagged", "Not flagged"], horizontal=True)
-alerts = sb.multiselect("Alert level", sorted(df["alert"].unique()), help="Kosong = semua")
-etypes = sb.multiselect("Event type", sorted(df["event_type"].unique()), help="Kosong = semua")
+tsu = g_risk.radio("Tsunami flag", ["All", "Tsunami flagged", "Not flagged"], horizontal=True)
+alerts = g_risk.multiselect("Alert level", sorted(df["alert"].unique()), help="Empty = all")
+etypes = g_risk.multiselect("Event type", sorted(df["event_type"].unique()), help="Empty = all")
 
 f = df[(df["event_date_utc"] >= d_from) & (df["event_date_utc"] <= d_to)
        & df["event_hour_utc"].between(h_from, h_to)
@@ -111,11 +125,24 @@ if etypes:
     f = f[f["event_type"].isin(etypes)]
 
 if f.empty:
-    st.info("Tidak ada data yang cocok dengan kombinasi filter. Longgarkan filter di sidebar.")
+    st.info("No data matches these filters. Loosen the filters in the sidebar.")
     st.stop()
 
+# ------------------------------ Jejak gempa ------------------------------
+trace = px.scatter(f.nlargest(4000, "magnitude"), x="event_time", y="magnitude",
+                   color="depth_category", color_discrete_map=DEPTH_COLORS,
+                   category_orders={"depth_category": DEPTH_ORDER}, hover_name="place",
+                   labels={"event_time": "Time (UTC)", "magnitude": "Magnitude",
+                           "depth_category": "Depth"})
+trace.update_traces(marker=dict(symbol="line-ns-open", size=12))
+trace.update_layout(height=260, margin=dict(l=0, r=0, t=10, b=0),
+                    legend=dict(orientation="h", y=1.15, title_text=""))
+st.plotly_chart(trace, width="stretch")
+if len(f) > 4000:
+    st.caption("The trace chart shows the 4,000 largest events.")
+
 # ------------------------------ KPI cards ------------------------------
-k = st.columns(6)
+k = st.columns(3) + st.columns(3)
 k[0].metric("Filtered events", f"{len(f):,}")
 k[1].metric("Total in database", f"{TOTAL:,}")
 k[2].metric("Avg magnitude", f"{f['magnitude'].mean():.2f}")
@@ -153,6 +180,7 @@ with tab_ov:
     d1, d2 = st.columns(2)
     d1.subheader("Magnitude distribution")
     d1.plotly_chart(px.histogram(f, x="magnitude", color="magnitude_category", nbins=40,
+                                 color_discrete_map=MAG_COLORS,
                                  category_orders={"magnitude_category": MAG_ORDER}),
                     width="stretch")
     d2.subheader("Depth distribution")
@@ -191,14 +219,14 @@ with tab_geo:
         st.subheader("Epicenter map")
         pts = f.nlargest(8000, "magnitude").copy()
         if len(f) > len(pts):
-            st.caption(f"Menampilkan 8.000 event dengan magnitudo terbesar dari {len(f):,}.")
+            st.caption(f"Showing the 8,000 largest-magnitude events out of {len(f):,}.")
         pts["marker_size"] = pts["magnitude"].clip(lower=0) + 1
         st.plotly_chart(px.scatter_map(
             pts, lat="latitude", lon="longitude", color="magnitude", size="marker_size",
             size_max=16, zoom=1, height=620, hover_name="place",
             hover_data={"magnitude": True, "depth_km": True, "marker_size": False,
                         "latitude": False, "longitude": False},
-            color_continuous_scale="YlOrRd", map_style="open-street-map"), width="stretch")
+            color_continuous_scale="YlOrRd", map_style="carto-positron"), width="stretch")
 
 # ------------------------------ Data explorer ------------------------------
 with tab_data:
@@ -220,7 +248,7 @@ with tab_data:
 with tab_run:
     st.subheader("Run history (pipeline_run_audit)")
     if audit.empty:
-        st.info("Belum ada run tercatat.")
+        st.info("No runs recorded yet.")
     else:
         last = audit.iloc[0]
         r = st.columns(4)
@@ -231,7 +259,7 @@ with tab_run:
         st.dataframe(audit, hide_index=True, width="stretch")
     st.subheader("Quarantine: failures per rule (latest successful run)")
     if rules.empty:
-        st.success("Tidak ada record yang ditolak pada run terakhir.")
+        st.success("No records were rejected in the latest run.")
     else:
         st.dataframe(rules, hide_index=True, width="stretch")
     with st.expander("Pre-aggregated summary tables (computed by PySpark, latest window)"):
